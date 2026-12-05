@@ -60,6 +60,7 @@ async function joinVC(client, channelId) {
     lastJoinTime   = new Date();
 
     _attachConnectionListeners(client, conn, ch);
+    scheduleRandomState();
 
     log.info("VOICE", `Joined #${ch.name} di server "${ch.guild.name}" (${ch.id}) [Mute: ${selfMute}, Deaf: ${selfDeaf}]`);
     return `✅ Join: **#${ch.name}** (${ch.guild.name})`;
@@ -157,18 +158,41 @@ function getRandomDelayMs() {
   return Math.round(minMs + Math.random() * (maxMs - minMs));
 }
 
+function isConnectionActive(conn) {
+  return (
+    Boolean(conn) &&
+    conn.state.status !== VoiceConnectionStatus.Destroyed &&
+    conn.state.status !== VoiceConnectionStatus.Disconnected
+  );
+}
+
+function sendVoiceStateUpdate(conn, channelId, nextMute, nextDeaf) {
+  if (conn.state.status === VoiceConnectionStatus.Ready) {
+    return conn.rejoin({ channelId, selfMute: nextMute, selfDeaf: nextDeaf });
+  }
+  if (typeof conn.state.adapter?.sendPayload !== "function") {
+    return false;
+  }
+  Object.assign(conn.joinConfig, { channelId, selfMute: nextMute, selfDeaf: nextDeaf });
+  return conn.state.adapter.sendPayload({
+    op: 4,
+    d: {
+      guild_id: currentGuildId,
+      channel_id: channelId,
+      self_mute: nextMute,
+      self_deaf: nextDeaf,
+    },
+  });
+}
+
 function applyRandomVoiceState() {
   const conn = currentGuildId ? getVoiceConnection(currentGuildId) : null;
-  if (!conn || conn.state.status !== VoiceConnectionStatus.Ready) return false;
+  if (!isConnectionActive(conn)) return false;
 
   const next = pickNextVoiceState(selfMute, selfDeaf);
   const channelId = currentVC || conn.joinConfig.channelId;
 
-  const ok = conn.rejoin({
-    channelId,
-    selfMute: next.selfMute,
-    selfDeaf: next.selfDeaf,
-  });
+  const ok = sendVoiceStateUpdate(conn, channelId, next.selfMute, next.selfDeaf);
 
   if (!ok) {
     log.warn("VOICE", "Gagal mengirim update status mute/deafen acak.");
@@ -185,7 +209,7 @@ function scheduleRandomState() {
   if (!config.voiceRandomState || randomTimer || !currentGuildId) return;
 
   const conn = getVoiceConnection(currentGuildId);
-  if (!conn || conn.state.status !== VoiceConnectionStatus.Ready) return;
+  if (!isConnectionActive(conn)) return;
 
   const delayMs = getRandomDelayMs();
   const delayMin = (delayMs / 60000).toFixed(1);
@@ -193,9 +217,8 @@ function scheduleRandomState() {
 
   randomTimer = setTimeout(() => {
     randomTimer = null;
-    if (applyRandomVoiceState()) {
-      scheduleRandomState();
-    }
+    applyRandomVoiceState();
+    scheduleRandomState();
   }, delayMs);
 }
 
@@ -221,6 +244,7 @@ function handleVoiceStateUpdate(client, oldState, newState) {
 
   } else if (!wasInVC && nowInVC) {
     log.debug("VOICE", `Voice state: joined #${newChName}.`);
+    scheduleRandomState();
   }
 }
 
