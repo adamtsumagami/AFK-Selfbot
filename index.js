@@ -5,7 +5,7 @@ const { config, validate } = require("./src/config");
 validate();
 
 // ─── Dependencies ────────────────────────────────────────────────────────────
-const { Client, RichPresence, Sweepers } = require("discord.js-selfbot-v13");
+const { Client, Sweepers } = require("discord.js-selfbot-v13");
 const { createLogger }          = require("./src/logger");
 const { joinVC, handleVoiceStateUpdate, cleanup } = require("./src/voice");
 
@@ -19,7 +19,9 @@ if (config.ownerIds.length > 0) {
   log.info("BOOT", `Owner IDs: ${config.ownerIds.join(", ")}`);
 }
 log.info("BOOT", `Reconnect delay: ${config.reconnectDelay}ms`);
-log.info("BOOT", `Activity: ${config.activity.type} ${config.activity.name}`);
+if (config.voiceRandomState) {
+  log.info("BOOT", `Random voice state: ${config.voiceRandomMinMinutes}-${config.voiceRandomMaxMinutes} menit`);
+}
 if (config.voiceChannelId) {
   log.info("BOOT", `Auto-join VC: ${config.voiceChannelId}`);
 }
@@ -46,61 +48,6 @@ setInterval(() => {
   log.info("MEM", `RSS ${(m.rss / 1048576).toFixed(0)}MB, heap ${(m.heapUsed / 1048576).toFixed(0)}/${(m.heapTotal / 1048576).toFixed(0)}MB, guilds ${client.guilds.cache.size}`);
 }, 5 * 60 * 1000).unref();
 
-// ─── Helper: Resolve Rich Presence Asset ID ─────────────────────────────────
-
-async function resolveAsset(client, appId, asset) {
-  if (!asset || asset === "none" || asset === "false") return null;
-
-  // URL → konversi via getExternal API (hanya untuk URL publik non-Discord)
-  if (asset.startsWith("http://") || asset.startsWith("https://")) {
-    try {
-      const result = await RichPresence.getExternal(client, appId, asset);
-      if (result && result[0]?.external_asset_path) {
-        const ext = result[0].external_asset_path;
-        // Pastikan hasilnya format yang didukung RPC:
-        //   mp:external/<hash>/<url>  (URL publik di-convert Discord, misal Wikimedia)
-        //   https://media.discordapp.net/... (Discord CDN pass-through, dipakai apa adanya)
-        if (ext.startsWith("mp:")) return ext;
-        if (/^https?:\/\//.test(ext)) return ext;
-        return ext.startsWith("external/") ? `mp:${ext}` : `mp:external/${ext}`;
-      }
-    } catch (e) {
-      log.warn("RPC", `getExternal gagal untuk "${asset}": ${e.message}`);
-    }
-    log.warn("RPC", `Tidak bisa resolve URL "${asset}". Gunakan nama asset dari Developer Portal (misal: "gta6").`);
-    return null;
-  }
-
-  // mp:external/... path (sudah di-resolve sebelumnya)
-  if (asset.startsWith("mp:")) {
-    return asset;
-  }
-
-  // Snowflake ID (17-20 digit angka)
-  if (/^[0-9]{17,20}$/.test(asset)) {
-    return asset;
-  }
-
-  // Nama asset di Discord Developer Portal Art Assets (misal: "gta6").
-  // Endpoint ini hanya bisa di-fetch untuk aplikasi milik sendiri; untuk
-  // game ID dari games DB akan 401/403 → asset dilewati (return null).
-  try {
-    const res = await fetch(`https://discord.com/api/v9/oauth2/applications/${appId}/assets`);
-    if (res.ok) {
-      const list = await res.json();
-      const match = list.find((a) => a.name.toLowerCase() === asset.toLowerCase());
-      if (match) return match.id;
-      log.warn("RPC", `Asset "${asset}" tidak ada di Art Assets aplikasi ${appId}.`);
-    } else {
-      log.warn("RPC", `Fetch asset list gagal (HTTP ${res.status}). "${asset}" hanya bisa dipakai kalau RPC_APP_ID adalah aplikasi milikmu sendiri.`);
-    }
-  } catch (e) {
-    log.warn("RPC", `Fetch asset list error: ${e.message}`);
-  }
-
-  return null;
-}
-
 // ─── Events ──────────────────────────────────────────────────────────────────
 
 client.once("ready", async () => {
@@ -108,46 +55,7 @@ client.once("ready", async () => {
   log.info("READY", `Login sebagai: ${client.user.tag} (${client.user.id})`);
   log.info("READY", `Servers: ${client.guilds.cache.size}`);
 
-  // Set Rich Presence
-  if (config.activity.appId) {
-    try {
-      const rpc = new RichPresence(client)
-        .setApplicationId(config.activity.appId)
-        .setType("PLAYING")
-        .setName(config.activity.name)
-        .setStartTimestamp(Date.now());
-
-      if (config.activity.details) {
-        rpc.setDetails(config.activity.details);
-      }
-
-      // Resolve asset: nama asset → Snowflake ID, URL eksternal → mp:external/..., dll
-      const imageVal = config.activity.largeImage;
-      if (imageVal) {
-        const resolvedImage = await resolveAsset(client, config.activity.appId, imageVal);
-        if (resolvedImage) {
-          rpc.setAssetsLargeImage(resolvedImage);
-          log.info("RPC", `Large image resolved: "${resolvedImage}"`);
-        } else {
-          log.warn("RPC", `Gagal resolve large image "${imageVal}". Logo dilewati agar activity tetap tampil.`);
-        }
-        if (config.activity.largeText) {
-          rpc.setAssetsLargeText(config.activity.largeText);
-        }
-      }
-
-      client.user.setActivity(rpc);
-      client.user.setStatus("online");
-      log.info("READY", `Rich Presence: ${config.activity.name} (${config.activity.appId})`);
-    } catch (e) {
-      log.warn("READY", `Rich Presence gagal: ${e.message}`, e.stack);
-      client.user.setActivity(config.activity.name, { type: config.activity.type });
-    }
-  } else {
-    client.user.setActivity(config.activity.name, { type: config.activity.type });
-    client.user.setStatus("online");
-    log.info("READY", `Basic activity set: ${config.activity.type} ${config.activity.name}`);
-  }
+  client.user.setStatus("online");
 
   // Auto-join VC jika di-set
   if (config.voiceChannelId) {
